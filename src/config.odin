@@ -45,6 +45,7 @@ package lu_brain
         // Pattern weights when a fired cell signals its labels (0 = off, C). See la.odin.
         w_match_idf_power: Value,               // (log((labels + 1) / labels of the cell))^power: rare patterns count more
         w_match_purity_power: Value,            // (majority group share among the cell's labels)^power
+        w_match_contour_boost: Value,           // * (1 + boost * contrast of the cell's VP children): patterns with a change count more
         w_match_processor_queue_size: int,
         w_match_results_size: int,
         w_match_cells_size_per_wave: int,
@@ -175,7 +176,7 @@ package lu_brain
         if self.w_delete_waves_size <= 0 do return API_Error.Invalid_Config
         if self.w_match_sig_breakpoint <= 0 || self.w_match_sig_breakpoint > 1 do return API_Error.Invalid_Config
         if self.w_match_max_level < 0 do return API_Error.Invalid_Config
-        if self.w_match_idf_power < 0 || self.w_match_purity_power < 0 do return API_Error.Invalid_Config
+        if self.w_match_idf_power < 0 || self.w_match_purity_power < 0 || self.w_match_contour_boost < 0 do return API_Error.Invalid_Config
         if self.w_match_processor_queue_size <= 0 do return API_Error.Invalid_Config
         if self.w_match_results_size <= 0 do return API_Error.Invalid_Config
         if self.w_match_cells_size_per_wave <= 1 do return API_Error.Invalid_Config

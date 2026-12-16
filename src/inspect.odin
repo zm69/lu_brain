@@ -82,11 +82,11 @@ package lu_brain
     }
 
     // Weight the last match applied to a cell's signal to its labels (Config.w_match_idf_power /
-    // w_match_purity_power); 1 when pattern weights are off. Link weights come on top, see learn.odin.
+    // w_match_purity_power / w_match_contour_boost); 1 when pattern weights are off. Link weights come on top, see learn.odin.
     match_wave__pattern_weight :: proc(self: ^Match_Wave, addr: N_Addr) -> Value {
-        n_cell := brain__get_n_cell(self.brain, addr)
-        if n_cell == nil do return 0
-        return w_match_processor__pattern_weight(&self.processor, n_cell)
+        located, ok := s__find_n_cell(&self.brain.s, addr).(N_Located_N)
+        if !ok || located.n_cell == nil do return 0
+        return w_match_processor__pattern_weight(&self.processor, located.n_cell, located.s_column)
     }
 
     // Cells of the rec layer at `level` that fired in the last match of this wave.

@@ -10,6 +10,7 @@
           * images are deskewed (sheared upright), blurred (3x3 box) into grayscale,
             3 value steps with fuzzy matching,
           * every training sample gets its own label, linked to all cells of rec level 1 (2x2 patches),
+          * 20 hand-drawn ideal digits (samples/ideal_digits) are saved as extra labeled samples,
           * a sample scores the sum of its matching patches (Label_Scoring.Sum),
           * the test digit is matched at every +-1 px offset, the class is voted over the top 5 samples.
       - baseline (-define:SMN_BASELINE=true): the original C example_01, ~75%
@@ -39,6 +40,7 @@ package semeion
 // Lu
     import lu "../../src"
     import lc "../../src/lu_core"
+    import ideal "../ideal_digits"
 
 ///////////////////////////////////////////////////////////////////////////////
 // Defines
@@ -227,6 +229,7 @@ package semeion
         save_wave: lu.Save_Wave,
         match_wave: lu.Match_Wave,
         training: []^Digit,
+        ideals: []Digit,    // tuned mode: ideal digits, labels len(training) + k
     }
 
     recognizer__init :: proc(self: ^Recognizer, training: []^Digit, allocator: runtime.Allocator) -> lu.Error {
@@ -236,7 +239,17 @@ package semeion
         rec_config := lu.REC_CONFIGS[.Semeion_Tuned] when !BASELINE else lu.REC_CONFIGS[.Mono1_Image]
 
         when BASELINE do config.w_match_sig_breakpoint = 0.4
-        else do config.la_labels_size = max(config.la_labels_size, len(training))
+        else {
+            // ideal digits, blurred like the data (they are drawn upright, no deskew)
+            self.ideals = make([]Digit, len(ideal.DRAWINGS), allocator) or_return
+            for &drawing, k in ideal.DRAWINGS {
+                d := &self.ideals[k]
+                d^ = { id = -1, name = drawing.class }
+                ideal.drawing__pixels(&drawing, d.pixels[:])
+                d.pixels = pixels__blur(&d.pixels, BLUR_RADIUS)
+            }
+            config.la_labels_size = max(config.la_labels_size, len(training) + len(self.ideals))
+        }
 
         lu.brain_init(&self.brain, config, allocator) or_return
 
@@ -255,6 +268,7 @@ package semeion
         lu.match_wave_terminate(&self.match_wave)
         lu.save_wave_terminate(&self.save_wave)
         lu.brain_terminate(&self.brain)
+        delete(self.ideals)
     }
 
     recognizer__train :: proc(self: ^Recognizer) -> lu.Error {
@@ -271,7 +285,21 @@ package semeion
                 lu.link_level_to_label(&self.save_wave, self.rec, LINK_LEVEL, i) or_return
             }
         }
+
+        // let the brain know what perfect digits look like
+        for &d, k in self.ideals {
+            lu.push(&self.save_wave, self.rec, BLANK_PIXELS[:], DIGIT__W, DIGIT__H, 1) or_return
+            lu.push(&self.save_wave, self.rec, d.pixels[:], DIGIT__W, DIGIT__H, 1) or_return
+            lu.save(&self.save_wave) or_return
+            lu.link_level_to_label(&self.save_wave, self.rec, LINK_LEVEL, len(self.training) + k) or_return
+        }
         return nil
+    }
+
+    // Class of a label: a training sample or an ideal digit.
+    recognizer__label_class :: proc(self: ^Recognizer, id: int) -> int {
+        if id < len(self.training) do return self.training[id].name
+        return self.ideals[id - len(self.training)].name
     }
 
     // Returns the recognized class, -1 if nothing matched.
@@ -296,7 +324,7 @@ package semeion
 
             // vote: sum of sample scores per class
             votes: [DIGIT__VALUE_COUNT]lu.Value
-            for label in top do votes[self.training[label.id].name] += label.sig
+            for label in top do votes[recognizer__label_class(self, label.id)] += label.sig
 
             class = -1
             for v, c in votes {

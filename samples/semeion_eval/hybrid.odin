@@ -50,11 +50,19 @@ package semeion_eval
         Idm_Global_A,
         Idm_Global_B,
         Idm_Global_C,
+        // contour path to the ideal digits (prototype.odin)
+        Proto_Only,
+        Proto_Fuse_25,
+        Proto_Fuse_50,
+        Proto_Fuse_100,
+        Proto_Gate,
         // error overlap (counts, not accuracy)
         Only_Brain_Wrong,
         Only_Knn_Wrong,
         Both_Wrong,
         Ev_Check_Fails, // evidence maps whose sum differs from the brain score
+        Proto_Fixed,    // brain errors that fuse a=0.50 gets right
+        Proto_Broken,   // brain hits that fuse a=0.50 gets wrong
     }
 
     VARIANT__NAMES := [Variant]string{
@@ -81,10 +89,17 @@ package semeion_eval
         .Idm_Global_A = "IDM glob+loc mu=a",
         .Idm_Global_B = "IDM glob+loc mu=b",
         .Idm_Global_C = "IDM glob+loc mu=c",
+        .Proto_Only = "ideal contours",
+        .Proto_Fuse_25 = "proto fuse a=0.25",
+        .Proto_Fuse_50 = "proto fuse a=0.50",
+        .Proto_Fuse_100 = "proto fuse a=1.00",
+        .Proto_Gate = "proto gate",
         .Only_Brain_Wrong = "only brain wrong",
         .Only_Knn_Wrong = "only knn wrong",
         .Both_Wrong = "both wrong",
         .Ev_Check_Fails = "evidence check fails",
+        .Proto_Fixed = "proto fixed",
+        .Proto_Broken = "proto broken",
     }
 
     HYBRID__PER_OFFSET_RESULTS :: 20
@@ -98,17 +113,27 @@ package semeion_eval
         dist: f64,   // pixel distance (lower is better)
     }
 
-    // Majority-free vote: sum of weights per class; ties go to the class listed first.
-    vote :: proc(eval: ^Eval, samples: []int, weights: []f64) -> int {
-        scores: [DIGIT__VALUE_COUNT]f64
-        first_seen: [DIGIT__VALUE_COUNT]int
+    // Class of a label id: a training digit, or an ideal digit saved with -proto-train.
+    sample__class :: proc(eval: ^Eval, id: int) -> int {
+        if id < len(eval.digits) do return eval.digits[id].name
+        return PROTOTYPES[id - len(eval.digits)].class
+    }
+
+    // Sum of weights per class, and the first position each class appears at (max(int) = absent).
+    vote_scores :: proc(eval: ^Eval, samples: []int, weights: []f64) -> (scores: [DIGIT__VALUE_COUNT]f64, first_seen: [DIGIT__VALUE_COUNT]int) {
         for &f in first_seen do f = max(int)
 
         for s, k in samples {
-            class := eval.digits[s].name
+            class := sample__class(eval, s)
             scores[class] += weights[k]
             if first_seen[class] == max(int) do first_seen[class] = k
         }
+        return
+    }
+
+    // Majority-free vote: sum of weights per class; ties go to the class listed first.
+    vote :: proc(eval: ^Eval, samples: []int, weights: []f64) -> int {
+        scores, first_seen := vote_scores(eval, samples, weights)
 
         best := -1
         for c in 0..<DIGIT__VALUE_COUNT {
@@ -212,6 +237,7 @@ package semeion_eval
             candidates := make([dynamic]Scored, 0, opts.candidates, context.temp_allocator)
             for c in combined {
                 if len(candidates) >= opts.candidates do break
+                if c.sample >= len(eval.digits) do continue // ideal digit (-proto-train), no kNN distance
                 seen := false
                 for x in candidates do if x.sample == c.sample { seen = true; break }
                 if !seen do append(&candidates, Scored{ c.sample, c.score, dists[c.sample] })
@@ -269,6 +295,8 @@ package semeion_eval
 
             if brain_ok do r.correct += 1
 
+            if opts.proto do hybrid__proto_variants(eval, &d, combined[:], brain_class, r)
+
             free_all(context.temp_allocator)
         }
 
@@ -278,11 +306,58 @@ package semeion_eval
 
     // The tuned brain decision: the 5 best (sample, offset) scores vote.
     hybrid__vote_top :: proc(eval: ^Eval, combined: []Candidate) -> int {
-        top := combined[:min(len(combined), 5)]
-        samples := make([]int, len(top), context.temp_allocator)
-        weights := make([]f64, len(top), context.temp_allocator)
-        for c, k in top { samples[k], weights[k] = c.sample, c.score }
+        samples, weights := hybrid__top(combined)
         return vote(eval, samples, weights)
+    }
+
+    hybrid__top :: proc(combined: []Candidate) -> (samples: []int, weights: []f64) {
+        top := combined[:min(len(combined), 5)]
+        samples = make([]int, len(top), context.temp_allocator)
+        weights = make([]f64, len(top), context.temp_allocator)
+        for c, k in top { samples[k], weights[k] = c.sample, c.score }
+        return
+    }
+
+    // Brain class scores (top 5 vote) fused with the contour distances to the ideal digits.
+    hybrid__proto_variants :: proc(eval: ^Eval, d: ^Digit, combined: []Candidate, brain_class: int, r: ^Fold_Result) {
+        opts := &eval.opts
+        dists := prototype__class_distances(&d.raw, opts.proto_shift, opts.proto_threshold)
+
+        d_min := max(f64)
+        proto_class := 0
+        for dist, c in dists {
+            if dist < d_min { d_min, proto_class = dist, c }
+        }
+
+        samples, weights := hybrid__top(combined)
+        b_scores, _ := vote_scores(eval, samples, weights)
+        b_best, b_second: f64
+        for b in b_scores {
+            if b > b_best { b_second, b_best = b_best, b }
+            else if b > b_second do b_second = b
+        }
+
+        fuse :: proc(b_scores: ^[DIGIT__VALUE_COUNT]f64, b_best: f64, dists: ^[DIGIT__VALUE_COUNT]f64, d_min: f64, alpha: f64) -> int {
+            best, best_value := -1, min(f64)
+            for c in 0..<DIGIT__VALUE_COUNT {
+                value := (b_best > 0 ? b_scores[c] / b_best : 0) + alpha * (dists[c] > 0 ? d_min / dists[c] : 1)
+                if value > best_value { best, best_value = c, value }
+            }
+            return best
+        }
+
+        name := d.name
+        if proto_class == name do r.variants[.Proto_Only] += 1
+        if fuse(&b_scores, b_best, &dists, d_min, 0.25) == name do r.variants[.Proto_Fuse_25] += 1
+        fused_50 := fuse(&b_scores, b_best, &dists, d_min, 0.5)
+        if fused_50 == name do r.variants[.Proto_Fuse_50] += 1
+        if fuse(&b_scores, b_best, &dists, d_min, 1.0) == name do r.variants[.Proto_Fuse_100] += 1
+
+        unsure := b_best <= 0 || b_second >= 0.8 * b_best
+        if (unsure ? fused_50 : brain_class) == name do r.variants[.Proto_Gate] += 1
+
+        if brain_class != name && fused_50 == name do r.variants[.Proto_Fixed] += 1
+        if brain_class == name && fused_50 != name do r.variants[.Proto_Broken] += 1
     }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -314,7 +389,7 @@ package semeion_eval
         self.eval = eval
 
         config := lu.CONFIGS[.Semeion_Tuned]
-        config.la_labels_size = len(eval.digits)
+        config.la_labels_size = len(eval.digits) + (opts.proto_train ? len(PROTOTYPES) : 0)
         config.w_match_sig_breakpoint = opts.bp
         config.w_match_results_size = max(HYBRID__PER_OFFSET_RESULTS, opts.candidates)
         config.w_match_idf_power = opts.idf
@@ -325,20 +400,27 @@ package semeion_eval
         config.s_save_max_level = self.level
         config.w_match_max_level = self.level
         config.w_match_purity_power = opts.purity
+        config.w_match_contour_boost = opts.contour_boost
 
         rec_config := lu.REC_CONFIGS[.Semeion_Tuned]
         rec_config.comp_config.p_neu_size = opts.steps
         rec_config.comp_config.p_fuzzy_radius = opts.fuzzy
 
-        // orientation channels get their own config (intensity is component 0 unless dir_only)
-        if opts.dirs > 0 {
+        // contour and orientation channels get their own config
+        if FEATURE_DEPTH > 1 || FEATURE_KINDS[0] != .Intensity {
             rec_config.comp_configs_count = FEATURE_DEPTH
-            for z in 0..<FEATURE_DEPTH {
+            for kind, z in FEATURE_KINDS {
                 c := rec_config.comp_config
-                if z > 0 || opts.dir_only {
-                    if opts.dir_steps > 0 do c.p_neu_size = opts.dir_steps
-                    c.p_null_damping = opts.dir_damping
-                    c.p_fuzzy_radius = opts.dir_fuzzy
+                switch kind {
+                    case .Intensity:
+                    case .Contour:
+                        if opts.contour_steps > 0 do c.p_neu_size = opts.contour_steps
+                        c.p_null_damping = opts.contour_damping
+                        c.p_fuzzy_radius = opts.contour_fuzzy
+                    case .Dir:
+                        if opts.dir_steps > 0 do c.p_neu_size = opts.dir_steps
+                        c.p_null_damping = opts.dir_damping
+                        c.p_fuzzy_radius = opts.dir_fuzzy
                 }
                 rec_config.comp_configs[z] = c
             }
@@ -362,6 +444,18 @@ package semeion_eval
             lu.set_label_group(&self.brain, i, d.name) or_return
         }
 
+        // let the brain know the ideal digits too
+        if opts.proto_train {
+            for &p, k in PROTOTYPES {
+                id := len(eval.digits) + k
+                lu.push(&self.save_wave, self.rec, FEATURE_BLANK, DIGIT__W, DIGIT__H, FEATURE_DEPTH) or_return
+                lu.push(&self.save_wave, self.rec, p.features, DIGIT__W, DIGIT__H, FEATURE_DEPTH) or_return
+                lu.save(&self.save_wave) or_return
+                lu.link_level_to_label(&self.save_wave, self.rec, self.level, id) or_return
+                lu.set_label_group(&self.brain, id, p.class) or_return
+            }
+        }
+
         //
         // Learn from mistakes: match every training digit against the others (leave one out),
         // and reinforce on errors.
@@ -380,7 +474,7 @@ package semeion_eval
 
                 winner, rival := -1, -1
                 for c, k in combined {
-                    name := eval.digits[c.sample].name
+                    name := sample__class(eval, c.sample)
                     if winner < 0 && name == predicted do winner = k
                     if rival < 0 && name == d.name do rival = k
                 }

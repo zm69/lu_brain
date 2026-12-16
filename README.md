@@ -37,6 +37,7 @@ the untouched half B (793 digits):
 | k-nearest-neighbour, same blur and ±1 px shift, no deskew | 95.7% |
 | Tuned Lu_Brain, no deskew | 96.0% |
 | **Tuned Lu_Brain (current, with deskew)** | **96.2%** |
+| Tuned Lu_Brain + 20 hand-drawn ideal digits as extra samples (`-proto-train`) | 96.9% |
 | **k-nearest-neighbour, same blur, ±1 px shift and deskew** | **97.4%** |
 
 Matching takes ~10–20 ms per digit for Lu_Brain and ~1 ms for kNN.
@@ -51,6 +52,11 @@ What this shows:
   Deskewing helps kNN much more (+1.6 points on the holdout) than Lu_Brain (+0.3), probably because
   kNN uses the exact intensities, while Lu_Brain quantizes them into 3 value steps. With deskew,
   kNN is clearly ahead (97.4% vs 96.2% on the holdout, 97.6% vs 97.1% in cross-validation).
+- **Hand-drawn ideal digits** (`samples/semeion_eval/prototype.odin`): 20 "perfect" 16×16 digits.
+  Saved into the brain as extra samples, they help a little but consistently: +0.4 on half A, +0.6 on
+  the holdout, +0.1 in CV with 3 different fold seeds. A separate contour path (chamfer distance of the
+  input outline to the ideals, 73–75% alone) fused with the brain score gave +0.4..+0.9 on the
+  holdout but −0.3..−0.8 on half A, so it is not counted as a gain.
 - Lu_Brain's case rests on what the memory structure offers beyond accuracy: inspectable and
   editable memories, shared patterns, and deleting specific knowledge. These are demonstrated in
   `samples/explain` (below), but not benchmarked.
@@ -73,6 +79,10 @@ options (their defaults reproduce the C version exactly):
 - **Rare patterns count a little more.** `w_match_idf_power = 0.2` multiplies a pattern's signal by
   `log((labels + 1) / labels using the pattern)^0.2`. A gentle tilt, not a removal: common
   background patterns still count. About +0.6 points in cross-validation and on the holdout.
+- **The brain knows what perfect digits look like.** 20 hand-drawn ideal digits
+  (`samples/ideal_digits`, 1–3 writing styles per class) are saved as extra labeled samples next to
+  the training digits. A small but consistent gain: +0.6 points on the holdout, +0.1 in
+  cross-validation.
 - **Faster and smaller.** `w_match_max_level = 1` stops match propagation above the level the labels
   live on, and `s_save_max_level = 1` builds only the layers that are used. Results are identical;
   matching is much faster and the net shrinks from ~0.9 M to ~8 k cells.

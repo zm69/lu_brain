@@ -85,6 +85,7 @@ package lu_brain
         max_level: int,
         idf_power: Value,
         purity_power: Value,
+        contour_boost: Value,
         labels_used: int,   // labels with cells, for idf, counted at the start of every run
 
         stats: W_Processor_Stats,
@@ -109,6 +110,7 @@ package lu_brain
         self.max_level = config.w_match_max_level
         self.idf_power = config.w_match_idf_power
         self.purity_power = config.w_match_purity_power
+        self.contour_boost = config.w_match_contour_boost
 
         w_queue__init(&self.queue, config.w_match_processor_queue_size, allocator) or_return
         self.results = make([dynamic]Label, 0, self.results_size, allocator) or_return
@@ -171,12 +173,12 @@ package lu_brain
         return nil
     }
 
-    w_match_processor__fire_n_labels_with_sig :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, sig: Value) {
+    w_match_processor__fire_n_labels_with_sig :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, s_column: ^S_Column, sig: Value) {
         when VALIDATIONS do assert(sig > 0)
 
         link_mem := &self.la_column.la_link_mem
 
-        weighted_sig := sig * w_match_processor__pattern_weight(self, n_cell)
+        weighted_sig := sig * w_match_processor__pattern_weight(self, n_cell, s_column)
 
         for link := la_link_mem__get(link_mem, n_cell.labels); link != nil; link = la_link_mem__get(link_mem, link.next) {
             la_cell := la_column__get_la_cell(self.la_column, link.la_ix)
@@ -187,9 +189,12 @@ package lu_brain
         }
     }
 
-    // Weight of a fired cell's signal to its labels: 1 unless idf / purity weighting is enabled.
-    w_match_processor__pattern_weight :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell) -> (weight: Value) {
+    // Weight of a fired cell's signal to its labels: 1 unless idf / purity / contour weighting is enabled.
+    w_match_processor__pattern_weight :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, s_column: ^S_Column) -> (weight: Value) {
         weight = 1
+        if self.idf_power == 0 && self.purity_power == 0 && self.contour_boost == 0 do return
+
+        if self.contour_boost > 0 do weight *= 1 + self.contour_boost * w_match_processor__contrast(self, n_cell, s_column)
         if self.idf_power == 0 && self.purity_power == 0 do return
 
         link_mem := &self.la_column.la_link_mem
@@ -219,6 +224,62 @@ package lu_brain
         return
     }
 
+    // Contour content of a cell's pattern: the largest value-step range among the VP cells under it
+    // (searched at most W_MATCH__CONTRAST_DEPTH layers down, so rec level 1 and the rec base),
+    // per component, 0 (uniform) .. 1 (min to max step). 0 for higher cells.
+    W_MATCH__CONTRAST_DEPTH :: 2
+
+    W_Contrast_Acc :: struct {
+        comps: int,
+        layers: [REC__COMP_CONFIGS_MAX]int,
+        lo: [REC__COMP_CONFIGS_MAX]int,
+        hi: [REC__COMP_CONFIGS_MAX]int,
+        steps: [REC__COMP_CONFIGS_MAX]int,
+        too_deep: bool,
+    }
+
+    w_match_processor__contrast :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, s_column: ^S_Column) -> (contrast: Value) {
+        acc: W_Contrast_Acc
+        w_match_processor__contrast_collect(self, n_cell, s_column, W_MATCH__CONTRAST_DEPTH, &acc)
+        if acc.too_deep do return 0
+
+        for k in 0..<acc.comps {
+            if acc.steps[k] > 1 do contrast = max(contrast, Value(acc.hi[k] - acc.lo[k]) / Value(acc.steps[k] - 1))
+        }
+        return
+    }
+
+    @(private="file")
+    w_match_processor__contrast_collect :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, s_column: ^S_Column, depth: int, acc: ^W_Contrast_Acc) {
+        link_mem := &s_column.link_mem
+        for link := n_link_mem__get(link_mem, n_cell.children); link != nil; link = n_link_mem__get(link_mem, link.next) {
+            if acc.too_deep do return
+
+            switch located in s__find_n_cell(self.s, link.n_addr) {
+                case N_Located_N:
+                    if depth <= 1 {
+                        acc.too_deep = true
+                        return
+                    }
+                    w_match_processor__contrast_collect(self, located.n_cell, located.s_column, depth - 1, acc)
+
+                case N_Located_VP:
+                    layer := int(link.n_addr.layer_ix)
+                    z := located.n_cell_vp.z
+
+                    k := 0
+                    for k < acc.comps && acc.layers[k] != layer do k += 1
+                    if k == acc.comps {
+                        if acc.comps == REC__COMP_CONFIGS_MAX do continue
+                        acc.layers[k], acc.lo[k], acc.hi[k], acc.steps[k] = layer, z, z, len(located.s_column_comp.cells)
+                        acc.comps += 1
+                    } else {
+                        acc.lo[k], acc.hi[k] = min(acc.lo[k], z), max(acc.hi[k], z)
+                    }
+            }
+        }
+    }
+
     w_match_processor__run_iteration :: proc(self: ^W_Match_Processor) -> (cells_processed: int, err: Error) {
         w_queue__swap(&self.queue)
 
@@ -239,7 +300,7 @@ package lu_brain
 
             if n_cell.labels != LA_LINK_IX__NULL {
                 when DEEP_DEBUG do fmt.printf("\nN_CELL has label (cell_ix=%v) link=%v", n_cell.addr.cell_ix, n_cell.labels)
-                w_match_processor__fire_n_labels_with_sig(self, n_cell, fire_sig)
+                w_match_processor__fire_n_labels_with_sig(self, n_cell, item.s_column, fire_sig)
             }
 
             cells_processed += 1

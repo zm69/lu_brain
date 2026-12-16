@@ -85,6 +85,17 @@ package semeion_eval
         dir_steps: int              `usage:"Hybrid: value steps of the orientation channels (0 = same as steps)."`,
         dir_damping: f64            `usage:"Hybrid: null damping of the orientation channels (zero = no edge)."`,
         dir_fuzzy: int              `usage:"Hybrid: fuzzy radius of the orientation channels."`,
+        contour: bool               `usage:"Hybrid: signed ON/OFF center-surround contour channels (rec depth +2)."`,
+        contour_only: bool          `usage:"Hybrid: no intensity channel (with -contour and/or -dirs)."`,
+        contour_steps: int          `usage:"Hybrid: value steps of the contour channels (0 = same as steps)."`,
+        contour_damping: f64        `usage:"Hybrid: null damping of the contour channels (zero = no change)."`,
+        contour_fuzzy: int          `usage:"Hybrid: fuzzy radius of the contour channels."`,
+        contour_boost: f64          `usage:"Hybrid: weight level-1 patterns by 1 + boost * contrast (Config.w_match_contour_boost, 0 = off)."`,
+        proto: bool                 `usage:"Hybrid: contour path to hand-drawn ideal digits (prototype.odin), fused with the brain."`,
+        proto_shift: int            `usage:"Hybrid: shift tolerance of the contour path in pixels."`,
+        proto_threshold: f64        `usage:"Hybrid: ink threshold for contours."`,
+        proto_show: bool            `usage:"Print the ideal digits and their contours, then exit."`,
+        proto_train: bool           `usage:"Hybrid: also save the ideal digits into the brain as labeled samples."`,
         idm_mu_a: f64               `usage:"Hybrid: IDM displacement penalty a."`,
         idm_mu_b: f64               `usage:"Hybrid: IDM displacement penalty b."`,
         idm_mu_c: f64               `usage:"Hybrid: IDM displacement penalty c."`,
@@ -137,6 +148,8 @@ package semeion_eval
             idm_mu_b = 0.05,
             idm_mu_c = 0.1,
             evidence_rate = 0.02,
+            proto_shift = 2,
+            proto_threshold = 0.5,
         }
     }
 
@@ -153,6 +166,7 @@ package semeion_eval
     Digit :: struct {
         name: int,
         pixels: Pixels,
+        raw: Pixels,            // deskewed (if asked) but not blurred, for contours
         features: []lu.Value,   // hybrid mode input, see features.odin
     }
 
@@ -515,15 +529,41 @@ package semeion_eval
             for &d in digits do d.pixels = pixels__deskew(&d.pixels)
         }
 
+        for &d in digits do d.raw = d.pixels
+
+        PROTOTYPES = prototypes__load(opts.proto_threshold)
+        defer prototypes__destroy(PROTOTYPES)
+
+        if opts.proto_show {
+            prototypes__show(digits[:], opts.proto_threshold)
+            return
+        }
+
+        if opts.proto_train && (opts.evidence || opts.idm) {
+            fmt.eprintln("-proto-train cannot be combined with -evidence or -idm")
+            os.exit(1)
+        }
+
         if opts.blur > 0 {
             for &d in digits do d.pixels = pixels__blur(&d.pixels, opts.blur)
         }
 
-        FEATURE_DEPTH = features__depth(opts.dirs, opts.dir_only)
+        feature_options := Feature_Options{ dirs = opts.dirs, contour = opts.contour, no_intensity = opts.dir_only || opts.contour_only }
+        FEATURE_KINDS = features__kinds(feature_options)
+        defer delete(FEATURE_KINDS)
+        FEATURE_DEPTH = len(FEATURE_KINDS)
+        if FEATURE_DEPTH == 0 {
+            fmt.eprintln("No input channels: -contour-only / -dir-only need -contour or -dirs")
+            os.exit(1)
+        }
         FEATURE_BLANK = make([]lu.Value, DIGIT__PIXEL_COUNT * FEATURE_DEPTH)
         defer delete(FEATURE_BLANK)
-        for &d in digits do d.features = features__build(&d.pixels, opts.dirs, opts.dir_only)
+        for &d in digits do d.features = features__build(&d.pixels, feature_options)
         defer for d in digits do delete(d.features)
+        for &p in PROTOTYPES {
+            pixels := opts.blur > 0 ? pixels__blur(&p.pixels, opts.blur) : p.pixels
+            p.features = features__build(&pixels, feature_options)
+        }
 
         fold_of := folds__make(digits[:], opts.folds, opts.seed)
         defer delete(fold_of)
@@ -598,6 +638,8 @@ package semeion_eval
             for v in Variant {
                 if v >= .Ev_A1_0 && v <= .Ev_C_K5 && !opts.evidence do continue
                 if v >= .Idm_Local_A && v <= .Idm_Global_C && !opts.idm do continue
+                if (v >= .Proto_Only && v <= .Proto_Gate || v >= .Proto_Fixed) && !opts.proto do continue
+                if v == .Ev_Check_Fails && !opts.evidence do continue
                 if v < .Only_Brain_Wrong {
                     fmt.printfln("  %-16s %.2f%%", VARIANT__NAMES[v], f64(total.variants[v]) * 100 / f64(total.tested))
                 } else {
@@ -616,7 +658,7 @@ package semeion_eval
 
     options__summary :: proc(o: ^Options) -> string {
         return fmt.tprintf(
-            "deskew=%v dirs=%v/%v/steps %v/damp %v/fuzzy %v idm_mu=%v/%v/%v idf=%v purity=%v learn=%v/%v/%v holdout=%v stop_save=%v bp=%v vp_bp=%v n_bp=%v scoring=%v results=%v steps=%v fuzzy=%v null_damping=%v blur=%v shift=%v match_shift=%v link_layers=%v link_skip=%v link_level=%v stop=%v link_frame=%v no_seq_link=%v per_sample=%v retry=%v",
-            o.deskew, o.dirs, o.dir_only, o.dir_steps, o.dir_damping, o.dir_fuzzy, o.idm_mu_a, o.idm_mu_b, o.idm_mu_c, o.idf, o.purity, o.learn_epochs, o.learn_rate, o.learn_mode, o.holdout, o.stop_save, o.bp, o.vp_bp, o.n_bp, o.scoring, o.results, o.steps, o.fuzzy, o.null_damping, o.blur, o.shift, o.match_shift, o.link_layers, o.link_skip, o.link_level, o.stop, o.link_frame, o.no_seq_link, o.per_sample, o.retry,
+            "proto=%v/shift %v/threshold %v/train %v deskew=%v contour=%v/only %v/steps %v/damp %v/fuzzy %v/boost %v dirs=%v/%v/steps %v/damp %v/fuzzy %v idm_mu=%v/%v/%v idf=%v purity=%v learn=%v/%v/%v holdout=%v stop_save=%v bp=%v vp_bp=%v n_bp=%v scoring=%v results=%v steps=%v fuzzy=%v null_damping=%v blur=%v shift=%v match_shift=%v link_layers=%v link_skip=%v link_level=%v stop=%v link_frame=%v no_seq_link=%v per_sample=%v retry=%v",
+            o.proto, o.proto_shift, o.proto_threshold, o.proto_train, o.deskew, o.contour, o.contour_only, o.contour_steps, o.contour_damping, o.contour_fuzzy, o.contour_boost, o.dirs, o.dir_only, o.dir_steps, o.dir_damping, o.dir_fuzzy, o.idm_mu_a, o.idm_mu_b, o.idm_mu_c, o.idf, o.purity, o.learn_epochs, o.learn_rate, o.learn_mode, o.holdout, o.stop_save, o.bp, o.vp_bp, o.n_bp, o.scoring, o.results, o.steps, o.fuzzy, o.null_damping, o.blur, o.shift, o.match_shift, o.link_layers, o.link_skip, o.link_level, o.stop, o.link_frame, o.no_seq_link, o.per_sample, o.retry,
         )
     }
