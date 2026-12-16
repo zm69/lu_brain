@@ -348,3 +348,121 @@ package lu_brain__tests
         _, err = lu.add_rec(&f.brain, 3, 3, 2, rec_config)
         testing.expect_value(t, err, lu.Error(lu.API_Error.Invalid_Config))
     }
+
+///////////////////////////////////////////////////////////////////////////////
+// Position pooling
+
+    POOL_SAVED := [36]lu.Value{
+        1, 1, 0, 0, 0, 0,
+        1, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 1,
+        0, 0, 0, 0, 1, 1,
+    }
+
+    // the second block moved one pixel left
+    POOL_MOVED := [36]lu.Value{
+        1, 1, 0, 0, 0, 0,
+        1, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 1, 1, 0,
+        0, 0, 0, 1, 1, 0,
+    }
+
+    POOL_BLANK: [36]lu.Value
+
+    // Saves POOL_SAVED with label 0 on the top rec layer (Mean scoring), returns label 0's sig for the exact and the moved input.
+    pool__match :: proc(t: ^testing.T, radius: int) -> (exact, moved: lu.Value) {
+        config := lu.CONFIGS[.Default]
+        config.w_match_pool_radius = radius
+        config.w_match_pool_min_level = 1
+        config.w_match_pool_decay = 0.9
+        config.w_match_label_scoring = .Mean
+
+        f: Fixture
+        fixture__init(t, &f, config, 6, 6, 1)
+        defer fixture__terminate(t, &f)
+
+        s_wave: lu.Save_Wave
+        testing.expect(t, lu.save_wave_init(&s_wave, &f.brain) == nil)
+        defer testing.expect(t, lu.save_wave_terminate(&s_wave) == nil)
+
+        testing.expect(t, lu.push(&s_wave, f.rec, POOL_BLANK[:], 6, 6, 1) == nil)
+        testing.expect(t, lu.push(&s_wave, f.rec, POOL_SAVED[:], 6, 6, 1) == nil)
+        testing.expect(t, lu.save(&s_wave) == nil)
+        linked, err := lu.link_level_to_label(&s_wave, f.rec, 4, 0) // top rec layer of a 6x6 rec, 2x2
+        testing.expect(t, err == nil)
+        testing.expect_value(t, linked, 4)
+
+        m_wave: lu.Match_Wave
+        testing.expect(t, lu.match_wave_init(&m_wave, &f.brain) == nil)
+        defer testing.expect(t, lu.match_wave_terminate(&m_wave) == nil)
+
+        sig_of :: proc(results: []lu.Label) -> lu.Value {
+            for r in results do if r.id == 0 do return r.sig
+            return 0
+        }
+
+        exact = sig_of(match_pattern(t, &m_wave, f.rec, POOL_BLANK[:], POOL_SAVED[:], 6, 6))
+        moved = sig_of(match_pattern(t, &m_wave, f.rec, POOL_BLANK[:], POOL_MOVED[:], 6, 6))
+        return
+    }
+
+    @(test)
+    match_pool__test :: proc(t: ^testing.T) {
+        exact_off, moved_off := pool__match(t, 0)
+        exact_on, moved_on := pool__match(t, 1)
+
+        // an exact input is a full match either way
+        testing.expect_value(t, exact_off, 1)
+        testing.expect_value(t, exact_on, 1)
+
+        // a moved part loses the pattern without pooling, and is tolerated with it
+        testing.expect(t, moved_on > moved_off)
+        testing.expect(t, moved_off < 0.9)
+        testing.expect(t, moved_on > 0.9)
+
+        // validation
+        config := lu.CONFIGS[.Default]
+        brain: lu.Brain
+        config.w_match_pool_radius = -1
+        testing.expect_value(t, lu.brain_init(&brain, config), lu.Error(lu.API_Error.Invalid_Config))
+        config.w_match_pool_radius = 1
+        config.w_match_pool_decay = 0
+        testing.expect_value(t, lu.brain_init(&brain, config), lu.Error(lu.API_Error.Invalid_Config))
+        config.w_match_pool_decay = 1
+        config.w_match_pool_min_level = -1
+        testing.expect_value(t, lu.brain_init(&brain, config), lu.Error(lu.API_Error.Invalid_Config))
+    }
+
+    @(test)
+    shape_key__test :: proc(t: ^testing.T) {
+        f: Fixture
+        fixture__init(t, &f, lu.CONFIGS[.Default], 6, 6, 1)
+        defer fixture__terminate(t, &f)
+
+        s_wave: lu.Save_Wave
+        testing.expect(t, lu.save_wave_init(&s_wave, &f.brain) == nil)
+        defer testing.expect(t, lu.save_wave_terminate(&s_wave) == nil)
+
+        testing.expect(t, lu.push(&s_wave, f.rec, POOL_BLANK[:], 6, 6, 1) == nil)
+        testing.expect(t, lu.push(&s_wave, f.rec, POOL_SAVED[:], 6, 6, 1) == nil)
+        testing.expect(t, lu.save(&s_wave) == nil)
+
+        // level 1 cells over the two (equal) blocks are twins, the cell over the background is not
+        rec_area := lu.s__get_rec_area(&f.brain.s, 0)
+        level_1_ix := -1
+        for layer, li in rec_area.layers {
+            if n, ok := layer.(^lu.S_Layer_N); ok && n.level == 1 do level_1_ix = li
+        }
+        testing.expect(t, level_1_ix > 0)
+
+        key_at :: proc(s_wave: ^lu.Save_Wave, rec_area: ^lu.S_Area, layer_ix, x, y: int) -> u64 {
+            w_cell := lu.s__get_w_cell_from_save_w_table(&s_wave.brain.s, s_wave.wave_ix, rec_area.area_ix, layer_ix, x, y)
+            return lu.w_cell__n_cell(w_cell).shape_key
+        }
+        testing.expect_value(t, key_at(&s_wave, rec_area, level_1_ix, 0, 0), key_at(&s_wave, rec_area, level_1_ix, 4, 4))
+        testing.expect(t, key_at(&s_wave, rec_area, level_1_ix, 0, 0) != key_at(&s_wave, rec_area, level_1_ix, 2, 2))
+    }

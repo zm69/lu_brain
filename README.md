@@ -139,6 +139,7 @@ Measured with 10-fold cross-validation (1–4 seeds) and, for anything promising
 | Image distortion model: global ±1 shift + per-patch ±1 refinement | 2×2 patches: equal or worse; 3×3 patches: +0.1 to +0.25 over their own baseline, still below 2×2 |
 | Deskew (shear upright by pixel moments) | **+0.4** CV (+0.6 with 4 value steps), +0.3 holdout, kept; helps kNN much more (+1.2 CV, +1.6 holdout) |
 | Stroke-direction channels (Sobel orientation, 2–8 channels as extra rec components) | at best equal (97.05%), with tuning: exact component match on save, per-channel zero damping 0.4; without it down to chance |
+| Position pooling (`w_match_pool_radius`): higher-level patterns whose parts may each move ±1 px, labels at level 3 | all data: below level 1 (half A: 95.50% vs 95.75%; level 4: 95.88%, ~120× slower). **10 per class: +1.5** (holdout 88.5% → 90.0%, better on 5/5 seeds; kNN 88.9%). 30 per class: −0.7 on the holdout, +0.65 on half A, so no gain |
 
 Lessons:
 
@@ -151,6 +152,11 @@ Lessons:
   dominate both cell reuse on save and firing on match. Per-component configs
   (`Rec_Config.comp_configs`) allow separate value steps and zero damping per channel, but the
   direction channels still did not add accuracy here.
+- Position pooling gives the higher levels what they lacked: a level-3 pattern (4×4 px) whose parts
+  may each shift a pixel stands for a stroke shape across writers, not for one sample. That pays off
+  only when examples are scarce (10 per class); with more data, exact level-1 patches win. Pooling
+  from the rec base (pixels) or with a radius of 2 destroys accuracy, because the background patches
+  are twins of each other everywhere.
 - Learned link weights did not improve accuracy, but they are a real capability: `reinforce`
   changes only the links of the patches where the wrong and the right answer differ, so every
   correction is local and explainable.
@@ -164,6 +170,7 @@ out/eval.exe -mode:Hybrid -blur:1 -steps:3 -fuzzy:1 -match-shift:1 -idf:0.2 -des
 out/eval.exe -mode:Knn -blur:1 -match-shift:1 -results:3                  # kNN baseline, same preprocessing
 out/eval.exe -mode:Patch -match-shift:1 -fuzzy:1 -blur:1 -steps:3 -results:5   # patch score without the graph
 out/eval.exe ... -holdout:Tune   /   ... -holdout:Test             # tune on half A, test once on half B
+out/eval.exe -mode:Hybrid ... -few-shot:10 -link-level:3 -pool:1  # 10 digits per class, pooled level 3
 out/eval.exe -help                                               # all options (-dirs, -evidence, -idm, -learn-epochs, ...)
 ```
 

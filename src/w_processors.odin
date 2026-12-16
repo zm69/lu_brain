@@ -86,6 +86,9 @@ package lu_brain
         idf_power: Value,
         purity_power: Value,
         contour_boost: Value,
+        pool_radius: int,
+        pool_min_level: int,
+        pool_decay: Value,
         labels_used: int,   // labels with cells, for idf, counted at the start of every run
 
         stats: W_Processor_Stats,
@@ -111,6 +114,9 @@ package lu_brain
         self.idf_power = config.w_match_idf_power
         self.purity_power = config.w_match_purity_power
         self.contour_boost = config.w_match_contour_boost
+        self.pool_radius = config.w_match_pool_radius
+        self.pool_min_level = config.w_match_pool_min_level
+        self.pool_decay = config.w_match_pool_decay
 
         w_queue__init(&self.queue, config.w_match_processor_queue_size, allocator) or_return
         self.results = make([dynamic]Label, 0, self.results_size, allocator) or_return
@@ -127,13 +133,22 @@ package lu_brain
         return w_queue__terminate(&self.queue)
     }
 
-    w_match_processor__fire_n_cell :: proc(self: ^W_Match_Processor, s_column: ^S_Column, cell_ix: u32, sig: Value) -> Error {
+    // slot: the child slot the sig arrives through, or -1 (VP children). With position pooling a
+    // slot can be reached by a child and its twins, so only the best sig per slot counts.
+    w_match_processor__fire_n_cell :: proc(self: ^W_Match_Processor, s_column: ^S_Column, cell_ix: u32, sig: Value, slot := -1) -> Error {
         n_cell := &s_column.cells[cell_ix]
 
         match_ix := n_cell__get_and_reset_match_cell(n_cell, self.block_id, self.wave_ix, self.match_cell_mem) or_return
         match_cell := w_match_cell_mem__get(self.match_cell_mem, match_ix)
 
-        match_cell.sig += sig
+        if self.pool_radius > 0 && slot >= 0 {
+            slot_sig := &match_cell.slot_sig[W_Child_Pos(slot)]
+            if sig <= slot_sig^ do return nil
+            match_cell.sig += sig - slot_sig^
+            slot_sig^ = sig
+        } else {
+            match_cell.sig += sig
+        }
 
         if w_match_cell__is_sig_over_breakpoint(match_cell, n_cell, self.sig_breakpoint) {
             match_cell.fired = true
@@ -146,12 +161,12 @@ package lu_brain
         return nil
     }
 
-    w_match_processor__fire_n_parents :: proc(self: ^W_Match_Processor, link_mem: ^N_Link_Mem, sig: Value, head: N_Link_Ix) -> Error {
+    w_match_processor__fire_n_parents :: proc(self: ^W_Match_Processor, link_mem: ^N_Link_Mem, sig: Value, head: N_Link_Ix, slot := -1) -> Error {
         for link := n_link_mem__get(link_mem, head); link != nil; link = n_link_mem__get(link_mem, link.next) {
             located, ok := s__find_n_cell(self.s, link.n_addr).(N_Located_N)
             when VALIDATIONS do assert(ok)
 
-            w_match_processor__fire_n_cell(self, located.s_column, u32(link.n_addr.cell_ix), sig) or_return
+            w_match_processor__fire_n_cell(self, located.s_column, u32(link.n_addr.cell_ix), sig, slot) or_return
         }
         return nil
     }
@@ -166,9 +181,39 @@ package lu_brain
     w_match_processor__fire_n_parents_with_sig :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, s_column: ^S_Column, sig: Value) -> Error {
         when VALIDATIONS do assert(sig > 0)
 
-        for head in n_cell.parents {
+        for head, pos in n_cell.parents {
             if head == N_LINK_IX__NULL do continue
-            w_match_processor__fire_n_parents(self, &s_column.link_mem, sig, head) or_return
+            w_match_processor__fire_n_parents(self, &s_column.link_mem, sig, head, int(pos)) or_return
+        }
+        return nil
+    }
+
+    // Position pooling: fires the parents of the cell's twins (same shape_key) in the columns within
+    // pool_radius (Chebyshev distance d) of its own, with sig * pool_decay^d. Parents count one sig
+    // per child slot, so a twin never adds to a slot its own child already filled.
+    w_match_processor__fire_twins :: proc(self: ^W_Match_Processor, n_cell: ^N_Cell, s_column: ^S_Column, sig: Value) -> Error {
+        s_table := s_column.s_table
+        r := self.pool_radius
+        key := n_cell.shape_key
+
+        for dy in -r..=r {
+            ny := s_column.y + dy
+            if ny < 0 || ny >= s_table.h do continue
+
+            for dx in -r..=r {
+                nx := s_column.x + dx
+                if (dx == 0 && dy == 0) || nx < 0 || nx >= s_table.w do continue
+
+                twin_column := s_table__get_column(s_table, nx, ny)
+                twin_ix := s_column__find_twin(twin_column, key)
+                if twin_ix < 0 do continue
+
+                d := max(abs(dx), abs(dy))
+                twin_sig := sig * math.pow(self.pool_decay, Value(d))
+                if twin_sig <= 0 do continue
+
+                w_match_processor__fire_n_parents_with_sig(self, &twin_column.cells[twin_ix], twin_column, twin_sig) or_return
+            }
         }
         return nil
     }
@@ -294,8 +339,13 @@ package lu_brain
                 assert(fire_sig <= 1.0 + W_MATCH__SIG_EPSILON)
             }
 
-            if self.max_level == 0 || s__get_level(self.s, n_cell.addr) < self.max_level {
+            level := s__get_level(self.s, n_cell.addr)
+            if self.max_level == 0 || level < self.max_level {
                 w_match_processor__fire_n_parents_with_sig(self, n_cell, item.s_column, fire_sig) or_return
+
+                if self.pool_radius > 0 && level >= self.pool_min_level {
+                    w_match_processor__fire_twins(self, n_cell, item.s_column, fire_sig) or_return
+                }
             }
 
             if n_cell.labels != LA_LINK_IX__NULL {

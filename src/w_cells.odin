@@ -168,6 +168,7 @@ package lu_brain
         block_id: Block_Id,
         sig: Value,
         fired: bool,
+        slot_sig: [W_Child_Pos]Value, // best sig per child slot, only with position pooling
     }
 
     w_match_cell__init :: #force_inline proc "contextless" (self: ^W_Match_Cell, n_addr: N_Addr, block_id: Block_Id) {

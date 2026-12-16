@@ -214,7 +214,7 @@ package semeion_eval
 
             knn_order := make([dynamic]int, 0, len(eval.digits), context.temp_allocator)
             for &t, j in eval.digits {
-                if eval.fold_of[j] == fold || eval.fold_of[j] < 0 do continue
+                if !h.train[j] do continue
                 dists[j] = features__distance(shifted, t.features)
                 append(&knn_order, j)
             }
@@ -382,11 +382,13 @@ package semeion_eval
         ev_weights: Ev_Weights,
         has_ev_weights: bool,
         level: int, // rec level the labels are linked to
+        train: []bool, // training digits of the fold, see eval__train_mask
     }
 
     hybrid_brain__init :: proc(self: ^Hybrid_Brain, eval: ^Eval, fold: int) -> lu.Error {
         opts := &eval.opts
         self.eval = eval
+        self.train = eval__train_mask(eval, fold)
 
         config := lu.CONFIGS[.Semeion_Tuned]
         config.la_labels_size = len(eval.digits) + (opts.proto_train ? len(PROTOTYPES) : 0)
@@ -401,6 +403,9 @@ package semeion_eval
         config.w_match_max_level = self.level
         config.w_match_purity_power = opts.purity
         config.w_match_contour_boost = opts.contour_boost
+        config.w_match_pool_radius = opts.pool
+        config.w_match_pool_min_level = opts.pool_level
+        config.w_match_pool_decay = opts.pool_decay
 
         rec_config := lu.REC_CONFIGS[.Semeion_Tuned]
         rec_config.comp_config.p_neu_size = opts.steps
@@ -435,7 +440,7 @@ package semeion_eval
 
         start := time.tick_now()
         for &d, i in eval.digits {
-            if eval.fold_of[i] == fold || eval.fold_of[i] < 0 do continue
+            if !self.train[i] do continue
 
             lu.push(&self.save_wave, self.rec, FEATURE_BLANK, DIGIT__W, DIGIT__H, FEATURE_DEPTH) or_return
             lu.push(&self.save_wave, self.rec, d.features, DIGIT__W, DIGIT__H, FEATURE_DEPTH) or_return
@@ -463,7 +468,7 @@ package semeion_eval
         for epoch in 0..<opts.learn_epochs {
             errors := 0
             for &d, i in eval.digits {
-                if eval.fold_of[i] == fold || eval.fold_of[i] < 0 do continue
+                if !self.train[i] do continue
 
                 combined := hybrid_brain__match(self, &d, i) or_return
                 defer delete(combined)
@@ -509,6 +514,7 @@ package semeion_eval
         lu.match_wave_terminate(&self.match_wave)
         lu.save_wave_terminate(&self.save_wave)
         lu.brain_terminate(&self.brain)
+        delete(self.train)
     }
 
     // All (sample, offset) scores of a digit, best first. `exclude` (a training sample) is skipped.

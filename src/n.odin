@@ -18,6 +18,8 @@ package lu_brain
     N_CELL__W_SAVE_CELLS_SIZE :: 1
     N_CELL__W_RESTORE_CELLS_SIZE :: 1
 
+    N_CELL__SHAPE_KEY_SEED :: u64(0x6c75_6272_6169_6e00)
+
 ///////////////////////////////////////////////////////////////////////////////
 // N_Link -- singly linked list node of N_Addr, stored in an index pool.
 //
@@ -149,6 +151,11 @@ package lu_brain
 
         default_sig: Value,
 
+        // Hash of the pattern under the cell, independent of its position: VP children by (comp, value
+        // step), N children by (child_pos, child shape_key). Cells of different columns with the same
+        // key are "twins" (the same pattern moved), see Config.w_match_pool_radius.
+        shape_key: u64,
+
         // Temporary per-wave state, not persistent
         w_match_cells: [N_CELL__W_MATCH_CELLS_SIZE]W_Match_Ix,
         w_save_cells: [N_CELL__W_SAVE_CELLS_SIZE]W_Save_Cell,
@@ -196,6 +203,12 @@ package lu_brain
 
     // Links a new parent cell (self, in s_column) to VP children.
     n_cell__vp_save :: proc(self: ^N_Cell, link_mem: ^N_Link_Mem, children: []^W_Cell_P) -> runtime.Allocator_Error {
+        self.shape_key = N_CELL__SHAPE_KEY_SEED
+        for w_cell_p in children {
+            addr := w_cell_p.n_cell_vp.addr
+            self.shape_key = calc__hash_comb(self.shape_key, u64(addr.layer_ix) << 32 | u64(addr.cell_ix))
+        }
+
         #reverse for w_cell_p in children {
             when VALIDATIONS do assert(w_cell_p != nil && w_cell_p.n_cell_vp != nil)
 
@@ -209,6 +222,13 @@ package lu_brain
 
     // Links a new parent cell (self, in s_column) to N children.
     n_cell__save :: proc(self: ^N_Cell, link_mem: ^N_Link_Mem, children: []W_Child) -> runtime.Allocator_Error {
+        self.shape_key = N_CELL__SHAPE_KEY_SEED
+        for &child in children {
+            child_key: u64 = 0
+            if child.w_cell != nil do child_key = w_cell__n_cell(child.w_cell).shape_key
+            self.shape_key = calc__hash_comb(calc__hash_comb(self.shape_key, u64(child.child_pos)), child_key)
+        }
+
         #reverse for &child in children {
             w_cell := child.w_cell
 

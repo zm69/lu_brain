@@ -46,6 +46,14 @@ package lu_brain
         w_match_idf_power: Value,               // (log((labels + 1) / labels of the cell))^power: rare patterns count more
         w_match_purity_power: Value,            // (majority group share among the cell's labels)^power
         w_match_contour_boost: Value,           // * (1 + boost * contrast of the cell's VP children): patterns with a change count more
+
+        // Position pooling (0 = off, C): a fired cell at rec level >= w_match_pool_min_level also fires
+        // the parents of its "twins" (cells with the same pattern, N_Cell.shape_key) in columns within
+        // +-radius, with sig * decay^distance. Parents then take one (the best) sig per child slot, so
+        // the parts of a pattern may each move a little. See w_match_processor__fire_twins.
+        w_match_pool_radius: int,
+        w_match_pool_min_level: int,            // >= 0, rec base = 0
+        w_match_pool_decay: Value,              // (0, 1] when pooling
         w_match_processor_queue_size: int,
         w_match_results_size: int,
         w_match_cells_size_per_wave: int,
@@ -86,6 +94,9 @@ package lu_brain
             w_save_waves_size = 1,
             w_match_waves_size = 1,
             w_match_sig_breakpoint = 0.6,
+            w_match_pool_radius = 0,
+            w_match_pool_min_level = 1,
+            w_match_pool_decay = 1,
             w_match_processor_queue_size = 1024,
             w_match_results_size = 3,
             w_match_cells_size_per_wave = 1024,
@@ -105,6 +116,9 @@ package lu_brain
             w_save_waves_size = 1,
             w_match_waves_size = 1,
             w_match_sig_breakpoint = 0.44,
+            w_match_pool_radius = 0,
+            w_match_pool_min_level = 1,
+            w_match_pool_decay = 1,
             w_match_processor_queue_size = 1000000,
             w_match_results_size = 3,
             w_match_cells_size_per_wave = 2000000,
@@ -124,6 +138,9 @@ package lu_brain
             w_save_waves_size = 1,
             w_match_waves_size = 1,
             w_match_sig_breakpoint = 0.44,
+            w_match_pool_radius = 0,
+            w_match_pool_min_level = 1,
+            w_match_pool_decay = 1,
             w_match_processor_queue_size = 100000,
             w_match_results_size = 3,
             w_match_cells_size_per_wave = 200000,
@@ -147,6 +164,9 @@ package lu_brain
             w_save_waves_size = 1,
             w_match_waves_size = 1,
             w_match_sig_breakpoint = 0.4,
+            w_match_pool_radius = 0,
+            w_match_pool_min_level = 1,
+            w_match_pool_decay = 1,
             w_match_label_scoring = .Sum,
             w_match_max_level = 1,
             w_match_idf_power = 0.2,
@@ -177,6 +197,8 @@ package lu_brain
         if self.w_match_sig_breakpoint <= 0 || self.w_match_sig_breakpoint > 1 do return API_Error.Invalid_Config
         if self.w_match_max_level < 0 do return API_Error.Invalid_Config
         if self.w_match_idf_power < 0 || self.w_match_purity_power < 0 || self.w_match_contour_boost < 0 do return API_Error.Invalid_Config
+        if self.w_match_pool_radius < 0 || self.w_match_pool_min_level < 0 do return API_Error.Invalid_Config
+        if self.w_match_pool_radius > 0 && (self.w_match_pool_decay <= 0 || self.w_match_pool_decay > 1) do return API_Error.Invalid_Config
         if self.w_match_processor_queue_size <= 0 do return API_Error.Invalid_Config
         if self.w_match_results_size <= 0 do return API_Error.Invalid_Config
         if self.w_match_cells_size_per_wave <= 1 do return API_Error.Invalid_Config

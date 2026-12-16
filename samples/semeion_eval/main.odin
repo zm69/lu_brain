@@ -101,6 +101,10 @@ package semeion_eval
         idm_mu_c: f64               `usage:"Hybrid: IDM displacement penalty c."`,
         evidence_epochs: int        `usage:"Hybrid: perceptron passes for the B position weights (0 = skip B)."`,
         evidence_rate: f64          `usage:"Hybrid: learning rate of the B position weights."`,
+        pool: int                   `usage:"Hybrid: position pooling radius (Config.w_match_pool_radius, 0 = off)."`,
+        pool_level: int             `usage:"Hybrid: pool cells from this rec level up (Config.w_match_pool_min_level)."`,
+        pool_decay: f64             `usage:"Hybrid: pooled sig * decay^distance (Config.w_match_pool_decay)."`,
+        few_shot: int               `usage:"Hybrid: train on only this many digits per class of the training folds (0 = all)."`,
 
         verbose: bool               `usage:"Print per-fold results."`,
     }
@@ -150,6 +154,8 @@ package semeion_eval
             evidence_rate = 0.02,
             proto_shift = 2,
             proto_threshold = 0.5,
+            pool_level = 1,
+            pool_decay = 0.9,
         }
     }
 
@@ -260,6 +266,25 @@ package semeion_eval
         fold_of: []int,
         next_fold: int,         // atomic work counter
         results: []Fold_Result,
+        order: []int,           // seeded permutation of the digits, picks the -few-shot samples
+    }
+
+    // Training digits of a fold: every digit outside it, or with -few-shot the first few_shot per
+    // class in eval.order.
+    eval__train_mask :: proc(eval: ^Eval, fold: int) -> []bool {
+        mask := make([]bool, len(eval.digits))
+        taken: [DIGIT__VALUE_COUNT]int
+
+        for i in eval.order {
+            if eval.fold_of[i] == fold || eval.fold_of[i] < 0 do continue
+
+            name := eval.digits[i].name
+            if eval.opts.few_shot > 0 && taken[name] >= eval.opts.few_shot do continue
+
+            taken[name] += 1
+            mask[i] = true
+        }
+        return mask
     }
 
     fold__run :: proc(eval: ^Eval, fold: int) -> (r: Fold_Result) {
@@ -539,6 +564,11 @@ package semeion_eval
             return
         }
 
+        if opts.few_shot > 0 && opts.mode != .Hybrid {
+            fmt.eprintln("-few-shot needs -mode:Hybrid")
+            os.exit(1)
+        }
+
         if opts.proto_train && (opts.evidence || opts.idm) {
             fmt.eprintln("-proto-train cannot be combined with -evidence or -idm")
             os.exit(1)
@@ -595,11 +625,20 @@ package semeion_eval
             }
         }
 
+        order := make([]int, len(digits))
+        defer delete(order)
+        {
+            for &o, i in order do o = i
+            gen_state := rand.create(opts.seed + 7919)
+            rand.shuffle(order, runtime.default_random_generator(&gen_state))
+        }
+
         eval := Eval{
             opts = opts,
             digits = digits[:],
             fold_of = fold_of,
             results = make([]Fold_Result, opts.folds),
+            order = order,
         }
         defer delete(eval.results)
 
@@ -658,7 +697,7 @@ package semeion_eval
 
     options__summary :: proc(o: ^Options) -> string {
         return fmt.tprintf(
-            "proto=%v/shift %v/threshold %v/train %v deskew=%v contour=%v/only %v/steps %v/damp %v/fuzzy %v/boost %v dirs=%v/%v/steps %v/damp %v/fuzzy %v idm_mu=%v/%v/%v idf=%v purity=%v learn=%v/%v/%v holdout=%v stop_save=%v bp=%v vp_bp=%v n_bp=%v scoring=%v results=%v steps=%v fuzzy=%v null_damping=%v blur=%v shift=%v match_shift=%v link_layers=%v link_skip=%v link_level=%v stop=%v link_frame=%v no_seq_link=%v per_sample=%v retry=%v",
-            o.proto, o.proto_shift, o.proto_threshold, o.proto_train, o.deskew, o.contour, o.contour_only, o.contour_steps, o.contour_damping, o.contour_fuzzy, o.contour_boost, o.dirs, o.dir_only, o.dir_steps, o.dir_damping, o.dir_fuzzy, o.idm_mu_a, o.idm_mu_b, o.idm_mu_c, o.idf, o.purity, o.learn_epochs, o.learn_rate, o.learn_mode, o.holdout, o.stop_save, o.bp, o.vp_bp, o.n_bp, o.scoring, o.results, o.steps, o.fuzzy, o.null_damping, o.blur, o.shift, o.match_shift, o.link_layers, o.link_skip, o.link_level, o.stop, o.link_frame, o.no_seq_link, o.per_sample, o.retry,
+            "pool=%v/level %v/decay %v few_shot=%v proto=%v/shift %v/threshold %v/train %v deskew=%v contour=%v/only %v/steps %v/damp %v/fuzzy %v/boost %v dirs=%v/%v/steps %v/damp %v/fuzzy %v idm_mu=%v/%v/%v idf=%v purity=%v learn=%v/%v/%v holdout=%v stop_save=%v bp=%v vp_bp=%v n_bp=%v scoring=%v results=%v steps=%v fuzzy=%v null_damping=%v blur=%v shift=%v match_shift=%v link_layers=%v link_skip=%v link_level=%v stop=%v link_frame=%v no_seq_link=%v per_sample=%v retry=%v",
+            o.pool, o.pool_level, o.pool_decay, o.few_shot, o.proto, o.proto_shift, o.proto_threshold, o.proto_train, o.deskew, o.contour, o.contour_only, o.contour_steps, o.contour_damping, o.contour_fuzzy, o.contour_boost, o.dirs, o.dir_only, o.dir_steps, o.dir_damping, o.dir_fuzzy, o.idm_mu_a, o.idm_mu_b, o.idm_mu_c, o.idf, o.purity, o.learn_epochs, o.learn_rate, o.learn_mode, o.holdout, o.stop_save, o.bp, o.vp_bp, o.n_bp, o.scoring, o.results, o.steps, o.fuzzy, o.null_damping, o.blur, o.shift, o.match_shift, o.link_layers, o.link_skip, o.link_level, o.stop, o.link_frame, o.no_seq_link, o.per_sample, o.retry,
         )
     }
