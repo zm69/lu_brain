@@ -3,6 +3,7 @@
 
 # Allow the README.md file 
 !/README.md
+!/CLAUDE.md
 !docs/*.md
 !evaluations/*.md
 
