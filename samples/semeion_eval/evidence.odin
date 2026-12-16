@@ -324,7 +324,7 @@ package semeion_eval
         defer delete(truth)
 
         for &d, i in eval.digits {
-            if eval.fold_of[i] == fold || eval.fold_of[i] < 0 do continue
+            if !h.train[i] do continue
 
             combined := hybrid_brain__match(h, &d, i) or_return
             entries := evidence__build(h, &d, combined[:], EV__TRAIN_CANDIDATES, context.allocator) or_return

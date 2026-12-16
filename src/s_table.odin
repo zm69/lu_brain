@@ -135,6 +135,9 @@ package lu_brain
 
         link_mem: N_Link_Mem,
 
+        // shape_key -> first cell with it, kept only with Config.w_match_pool_radius > 0
+        twins: map[u64]u32,
+
         // Position, mostly for debugging
         x: int,
         y: int,
@@ -160,10 +163,14 @@ package lu_brain
 
         n_link_mem__init(&self.link_mem, config.n_link_mem_size, allocator) or_return
 
+        self.twins = make(map[u64]u32, allocator)
+
         return nil
     }
 
     s_column__terminate :: proc(self: ^S_Column) -> runtime.Allocator_Error {
+        delete(self.twins) or_return
+        self.twins = nil
         n_link_mem__terminate(&self.link_mem) or_return
         delete(self.cells) or_return
         self.cells = nil
@@ -201,6 +208,25 @@ package lu_brain
         )
 
         return cell_ix, nil
+    }
+
+    // Registers a new cell's shape_key for position pooling (first cell wins).
+    @(private="file")
+    s_column__add_twin :: proc(self: ^S_Column, cell_ix: int) -> runtime.Allocator_Error {
+        if self.s_table.config.w_match_pool_radius == 0 do return nil
+
+        key := self.cells[cell_ix].shape_key
+        if key in self.twins do return nil
+
+        self.twins[key] = u32(cell_ix)
+        return nil
+    }
+
+    // A live cell of this column with the same pattern, or -1.
+    s_column__find_twin :: proc(self: ^S_Column, shape_key: u64) -> int {
+        cell_ix, ok := self.twins[shape_key]
+        if !ok || n_cell__is_blank(&self.cells[cell_ix]) do return -1
+        return int(cell_ix)
     }
 
     s_column__free_n_cell :: proc(self: ^S_Column, n_cell: ^N_Cell) {
@@ -259,6 +285,7 @@ package lu_brain
         if save_cell == nil || !w_save_cell__is_sig_over_breakpoint(save_cell, &self.cells[cell_ix], self.s_table.config.s_vp_parent_breakpoint) {
             cell_ix = s_column__alloc_n_cell(self) or_return
             n_cell__vp_save(&self.cells[cell_ix], &self.link_mem, children) or_return
+            s_column__add_twin(self, cell_ix) or_return
         }
 
         return
@@ -313,6 +340,7 @@ package lu_brain
         if save_cell == nil || !w_save_cell__is_sig_over_breakpoint(save_cell, &self.cells[cell_ix], self.s_table.config.s_parent_breakpoint) {
             cell_ix = s_column__alloc_n_cell(self) or_return
             n_cell__save(&self.cells[cell_ix], &self.link_mem, children) or_return
+            s_column__add_twin(self, cell_ix) or_return
         }
 
         return

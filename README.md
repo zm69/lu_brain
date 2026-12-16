@@ -37,6 +37,7 @@ the untouched half B (793 digits):
 | k-nearest-neighbour, same blur and ±1 px shift, no deskew | 95.7% |
 | Tuned Lu_Brain, no deskew | 96.0% |
 | **Tuned Lu_Brain (current, with deskew)** | **96.2%** |
+| Tuned Lu_Brain + 20 hand-drawn ideal digits as extra samples (`-proto-train`) | 96.9% |
 | **k-nearest-neighbour, same blur, ±1 px shift and deskew** | **97.4%** |
 
 Matching takes ~10–20 ms per digit for Lu_Brain and ~1 ms for kNN.
@@ -51,6 +52,11 @@ What this shows:
   Deskewing helps kNN much more (+1.6 points on the holdout) than Lu_Brain (+0.3), probably because
   kNN uses the exact intensities, while Lu_Brain quantizes them into 3 value steps. With deskew,
   kNN is clearly ahead (97.4% vs 96.2% on the holdout, 97.6% vs 97.1% in cross-validation).
+- **Hand-drawn ideal digits** (`samples/semeion_eval/prototype.odin`): 20 "perfect" 16×16 digits.
+  Saved into the brain as extra samples, they help a little but consistently: +0.4 on half A, +0.6 on
+  the holdout, +0.1 in CV with 3 different fold seeds. A separate contour path (chamfer distance of the
+  input outline to the ideals, 73–75% alone) fused with the brain score gave +0.4..+0.9 on the
+  holdout but −0.3..−0.8 on half A, so it is not counted as a gain.
 - Lu_Brain's case rests on what the memory structure offers beyond accuracy: inspectable and
   editable memories, shared patterns, and deleting specific knowledge. These are demonstrated in
   `samples/explain` (below), but not benchmarked.
@@ -73,6 +79,10 @@ options (their defaults reproduce the C version exactly):
 - **Rare patterns count a little more.** `w_match_idf_power = 0.2` multiplies a pattern's signal by
   `log((labels + 1) / labels using the pattern)^0.2`. A gentle tilt, not a removal: common
   background patterns still count. About +0.6 points in cross-validation and on the holdout.
+- **The brain knows what perfect digits look like.** 20 hand-drawn ideal digits
+  (`samples/ideal_digits`, 1–3 writing styles per class) are saved as extra labeled samples next to
+  the training digits. A small but consistent gain: +0.6 points on the holdout, +0.1 in
+  cross-validation.
 - **Faster and smaller.** `w_match_max_level = 1` stops match propagation above the level the labels
   live on, and `s_save_max_level = 1` builds only the layers that are used. Results are identical;
   matching is much faster and the net shrinks from ~0.9 M to ~8 k cells.
@@ -129,6 +139,7 @@ Measured with 10-fold cross-validation (1–4 seeds) and, for anything promising
 | Image distortion model: global ±1 shift + per-patch ±1 refinement | 2×2 patches: equal or worse; 3×3 patches: +0.1 to +0.25 over their own baseline, still below 2×2 |
 | Deskew (shear upright by pixel moments) | **+0.4** CV (+0.6 with 4 value steps), +0.3 holdout, kept; helps kNN much more (+1.2 CV, +1.6 holdout) |
 | Stroke-direction channels (Sobel orientation, 2–8 channels as extra rec components) | at best equal (97.05%), with tuning: exact component match on save, per-channel zero damping 0.4; without it down to chance |
+| Position pooling (`w_match_pool_radius`): higher-level patterns whose parts may each move ±1 px, labels at level 3 | all data: below level 1 (half A: 95.50% vs 95.75%; level 4: 95.88%, ~120× slower). **10 per class: +1.5** (holdout 88.5% → 90.0%, better on 5/5 seeds; kNN 88.9%). 30 per class: −0.7 on the holdout, +0.65 on half A, so no gain |
 
 Lessons:
 
@@ -141,6 +152,11 @@ Lessons:
   dominate both cell reuse on save and firing on match. Per-component configs
   (`Rec_Config.comp_configs`) allow separate value steps and zero damping per channel, but the
   direction channels still did not add accuracy here.
+- Position pooling gives the higher levels what they lacked: a level-3 pattern (4×4 px) whose parts
+  may each shift a pixel stands for a stroke shape across writers, not for one sample. That pays off
+  only when examples are scarce (10 per class); with more data, exact level-1 patches win. Pooling
+  from the rec base (pixels) or with a radius of 2 destroys accuracy, because the background patches
+  are twins of each other everywhere.
 - Learned link weights did not improve accuracy, but they are a real capability: `reinforce`
   changes only the links of the patches where the wrong and the right answer differ, so every
   correction is local and explainable.
@@ -154,6 +170,7 @@ out/eval.exe -mode:Hybrid -blur:1 -steps:3 -fuzzy:1 -match-shift:1 -idf:0.2 -des
 out/eval.exe -mode:Knn -blur:1 -match-shift:1 -results:3                  # kNN baseline, same preprocessing
 out/eval.exe -mode:Patch -match-shift:1 -fuzzy:1 -blur:1 -steps:3 -results:5   # patch score without the graph
 out/eval.exe ... -holdout:Tune   /   ... -holdout:Test             # tune on half A, test once on half B
+out/eval.exe -mode:Hybrid ... -few-shot:10 -link-level:3 -pool:1  # 10 digits per class, pooled level 3
 out/eval.exe -help                                               # all options (-dirs, -evidence, -idm, -learn-epochs, ...)
 ```
 
