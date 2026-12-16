@@ -39,6 +39,8 @@ the untouched half B (793 digits):
 | **Tuned Lu_Brain (current, with deskew)** | **96.2%** |
 | Tuned Lu_Brain + 20 hand-drawn ideal digits as extra samples (`-proto-train`) | 96.9% |
 | **k-nearest-neighbour, same blur, ±1 px shift and deskew** | **97.4%** |
+| **Lu_Brain + ideals, top 10 candidates restored from the brain and bent to fit (`-deform`)** | **97.9%** |
+| kNN's top 10 candidates, bent the same way | 97.9% |
 
 Matching takes ~10–20 ms per digit for Lu_Brain and ~1 ms for kNN.
 
@@ -139,6 +141,7 @@ Measured with 10-fold cross-validation (1–4 seeds) and, for anything promising
 | Image distortion model: global ±1 shift + per-patch ±1 refinement | 2×2 patches: equal or worse; 3×3 patches: +0.1 to +0.25 over their own baseline, still below 2×2 |
 | Deskew (shear upright by pixel moments) | **+0.4** CV (+0.6 with 4 value steps), +0.3 holdout, kept; helps kNN much more (+1.2 CV, +1.6 holdout) |
 | Stroke-direction channels (Sobel orientation, 2–8 channels as extra rec components) | at best equal (97.05%), with tuning: exact component match on save, per-channel zero damping 0.4; without it down to chance |
+| Top-down restore and deform (`-deform`): the brain's top 10 samples restored (`Restore_Wave`) and warped by a smooth 3×3 displacement field to fit the input, best fit wins | **+0.6 CV** (3 seeds: 97.24% → 97.86%), **+1.0 holdout** (96.85% → 97.86%, above kNN's 97.35%). Rigid shifts alone are worse than the brain (96.8% CV). kNN's candidates bent the same way do as well (97.95% CV, 97.86% holdout). Ideals alone: 64% rigid → 70–76% bent; fused with the brain: never better |
 | Drawing order (`-strokes:K`): skeleton traced into K segments, learned step by step as new segments or as the growing drawing, test matched segment against segment | worse: half A 79–87% alone (still image 95.75%), 94.0–95.25% fused with the still brain; with 10 per class 75–80% alone, fusion −1.5..+1.0 |
 | Position pooling (`w_match_pool_radius`): higher-level patterns whose parts may each move ±1 px, labels at level 3 | all data: below level 1 (half A: 95.50% vs 95.75%; level 4: 95.88%, ~120× slower). **10 per class: +1.5** (holdout 88.5% → 90.0%, better on 5/5 seeds; kNN 88.9%). 30 per class: −0.7 on the holdout, +0.65 on half A, so no gain |
 
@@ -158,6 +161,12 @@ Lessons:
   only when examples are scarce (10 per class); with more data, exact level-1 patches win. Pooling
   from the rec base (pixels) or with a radius of 2 destroys accuracy, because the background patches
   are twins of each other everywhere.
+- Bending stored digits to fit the input is the first idea here that beats kNN. The gain comes
+  from elastic matching: each part of the template may move a little, as long as the warp stays
+  smooth. It does not come from the brain: restore gives the stored image back exactly, and kNN's
+  nearest samples work as well as the brain's candidates. Deformation is the "how digits may vary"
+  knowledge that the patch votes lack. Inside the brain it would need the deformation to live in
+  the net (for example pooled higher levels, see below), not in a separate fit.
 - Drawing order did not help. Semeion has no pen data, so the order has to be guessed from the
   skeleton, and the guess is not consistent across writers (0, 4 and 5 are traced in different
   orders). Each step also shows only part of the digit, and summing K weak scores is worse than one

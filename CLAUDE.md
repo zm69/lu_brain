@@ -176,3 +176,12 @@ linking at level 2+ or several levels, 4+ value steps, k-voting beyond 5.
   61, unordered 56; damping makes it worse), prefix K2 90.75 / K4 86.9; fusion 94.0..95.25 < 95.75.
   10-shot (3 seeds): 75–80 alone vs 86–90 still, fusion -1.5..+1.0. Negative: the reconstructed order is
   not consistent across writers, and per-step scores are weaker than one whole-image score.
+- Top-down restore and deform (samples/semeion_eval/deform.odin, `-deform`, needs `-proto-train`; `-deform-grid`
+  3, `-deform-lambda-d` 0.05, `-deform-lambda-s` (tuned 0.1 on half A, default 0.5), `-deform-cands` 10,
+  `-deform-alpha`): `Hybrid_Brain.restore_wave` restores label images (exact: equals the quantized stored
+  image); input quantized to the value steps; smooth warp = bilinear displacement field on a G x G
+  control grid, energy SSD + lambda_d |d|^2 + lambda_s neighbour differences, coordinate descent from the
+  best rigid shift. Results (lambda_s 0.1): rerank of the brain's top 10: holdout 96.85 -> 97.86 (kNN
+  97.35), CV seeds 1-3 97.24 -> 97.86 (kNN 97.62); rigid rerank worse than the brain; kNN's top 10 bent
+  the same way: holdout 97.86, CV 97.95, so the gain is elastic matching, not the brain. Ideals alone 64
+  rigid -> 70-76 bent; brain + ideal fit fusion never better (fixes 0-1, breaks 4-7).

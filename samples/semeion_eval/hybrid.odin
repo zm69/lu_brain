@@ -61,6 +61,13 @@ package semeion_eval
         Stroke_Slack,
         Stroke_Unordered,
         Stroke_Fuse,
+        // top-down restore and deform (deform.odin)
+        Deform_Ideal_Rigid,
+        Deform_Ideal,
+        Deform_Rerank_Rigid,
+        Deform_Rerank,
+        Deform_Knn,
+        Deform_Fuse,
         // error overlap (counts, not accuracy)
         Only_Brain_Wrong,
         Only_Knn_Wrong,
@@ -68,6 +75,8 @@ package semeion_eval
         Ev_Check_Fails, // evidence maps whose sum differs from the brain score
         Proto_Fixed,    // brain errors that fuse a=0.50 gets right
         Proto_Broken,   // brain hits that fuse a=0.50 gets wrong
+        Deform_Fixed,   // brain errors that the deform fusion gets right
+        Deform_Broken,  // brain hits that the deform fusion gets wrong
     }
 
     VARIANT__NAMES := [Variant]string{
@@ -103,6 +112,14 @@ package semeion_eval
         .Stroke_Slack = "strokes slack",
         .Stroke_Unordered = "strokes unordered",
         .Stroke_Fuse = "strokes + still",
+        .Deform_Ideal_Rigid = "ideal rigid",
+        .Deform_Ideal = "ideal deform",
+        .Deform_Rerank_Rigid = "rerank rigid",
+        .Deform_Rerank = "rerank deform",
+        .Deform_Knn = "knn cands deform",
+        .Deform_Fuse = "brain + ideal deform",
+        .Deform_Fixed = "deform fixed",
+        .Deform_Broken = "deform broken",
         .Only_Brain_Wrong = "only brain wrong",
         .Only_Knn_Wrong = "only knn wrong",
         .Both_Wrong = "both wrong",
@@ -309,6 +326,16 @@ package semeion_eval
             if brain_ok do r.correct += 1
 
             if opts.proto do hybrid__proto_variants(eval, &d, combined[:], brain_class, r)
+            if opts.deform {
+                // kNN's nearest samples, for the "is the brain needed?" control
+                by_dist := slice.clone(knn_order[:], context.temp_allocator)
+                context.user_ptr = &dists
+                slice.sort_by(by_dist, proc(a, b: int) -> bool {
+                    dists := (^[]f64)(context.user_ptr)^
+                    return dists[a] < dists[b]
+                })
+                deform__variants(&h, &d, combined[:], by_dist[:min(len(by_dist), opts.deform_cands)], r)
+            }
 
             if opts.strokes > 0 {
                 scores := stroke_brain__match(&sb, &d) or_return
@@ -404,6 +431,11 @@ package semeion_eval
         has_ev_weights: bool,
         level: int, // rec level the labels are linked to
         train: []bool, // training digits of the fold, see eval__train_mask
+
+        // -deform
+        restore_wave: lu.Restore_Wave,
+        ideal_templates: []Pixels,  // per PROTOTYPES entry, restored from the brain
+        ideal_ok: []bool,
     }
 
     hybrid_brain__init :: proc(self: ^Hybrid_Brain, eval: ^Eval, fold: int) -> lu.Error {
@@ -526,12 +558,26 @@ package semeion_eval
 
         if opts.evidence && opts.evidence_epochs > 0 && self.level == 1 do evidence__learn(self, fold) or_return
 
+        if opts.deform {
+            lu.restore_wave_init(&self.restore_wave, &self.brain) or_return
+            self.ideal_templates = make([]Pixels, len(PROTOTYPES))
+            self.ideal_ok = make([]bool, len(PROTOTYPES))
+            for k in 0..<len(PROTOTYPES) {
+                self.ideal_templates[k], self.ideal_ok[k] = deform__restore(self, len(eval.digits) + k)
+            }
+        }
+
         self.train_sec = time.duration_seconds(time.tick_since(start))
 
         return nil
     }
 
     hybrid_brain__terminate :: proc(self: ^Hybrid_Brain) {
+        if self.eval.opts.deform {
+            lu.restore_wave_terminate(&self.restore_wave)
+            delete(self.ideal_templates)
+            delete(self.ideal_ok)
+        }
         lu.match_wave_terminate(&self.match_wave)
         lu.save_wave_terminate(&self.save_wave)
         lu.brain_terminate(&self.brain)
