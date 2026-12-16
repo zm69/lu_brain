@@ -139,6 +139,7 @@ Measured with 10-fold cross-validation (1–4 seeds) and, for anything promising
 | Image distortion model: global ±1 shift + per-patch ±1 refinement | 2×2 patches: equal or worse; 3×3 patches: +0.1 to +0.25 over their own baseline, still below 2×2 |
 | Deskew (shear upright by pixel moments) | **+0.4** CV (+0.6 with 4 value steps), +0.3 holdout, kept; helps kNN much more (+1.2 CV, +1.6 holdout) |
 | Stroke-direction channels (Sobel orientation, 2–8 channels as extra rec components) | at best equal (97.05%), with tuning: exact component match on save, per-channel zero damping 0.4; without it down to chance |
+| Drawing order (`-strokes:K`): skeleton traced into K segments, learned step by step as new segments or as the growing drawing, test matched segment against segment | worse: half A 79–87% alone (still image 95.75%), 94.0–95.25% fused with the still brain; with 10 per class 75–80% alone, fusion −1.5..+1.0 |
 | Position pooling (`w_match_pool_radius`): higher-level patterns whose parts may each move ±1 px, labels at level 3 | all data: below level 1 (half A: 95.50% vs 95.75%; level 4: 95.88%, ~120× slower). **10 per class: +1.5** (holdout 88.5% → 90.0%, better on 5/5 seeds; kNN 88.9%). 30 per class: −0.7 on the holdout, +0.65 on half A, so no gain |
 
 Lessons:
@@ -157,6 +158,11 @@ Lessons:
   only when examples are scarce (10 per class); with more data, exact level-1 patches win. Pooling
   from the rec base (pixels) or with a radius of 2 destroys accuracy, because the background patches
   are twins of each other everywhere.
+- Drawing order did not help. Semeion has no pen data, so the order has to be guessed from the
+  skeleton, and the guess is not consistent across writers (0, 4 and 5 are traced in different
+  orders). Each step also shows only part of the digit, and summing K weak scores is worse than one
+  score of the whole image. Order still carries some information: with 4 segments, matching them
+  in order beats ignoring the order by ~5 points. Real pen trajectories might change this.
 - Learned link weights did not improve accuracy, but they are a real capability: `reinforce`
   changes only the links of the patches where the wrong and the right answer differ, so every
   correction is local and explainable.

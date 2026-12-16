@@ -104,6 +104,10 @@ package semeion_eval
         pool: int                   `usage:"Hybrid: position pooling radius (Config.w_match_pool_radius, 0 = off)."`,
         pool_level: int             `usage:"Hybrid: pool cells from this rec level up (Config.w_match_pool_min_level)."`,
         pool_decay: f64             `usage:"Hybrid: pooled sig * decay^distance (Config.w_match_pool_decay)."`,
+        strokes: int                `usage:"Hybrid: learn every digit as K drawing segments in order (strokes.odin), 0 = off."`,
+        stroke_damping: f64         `usage:"Hybrid: null damping (no-change cells) of the stroke brain, 0..1."`,
+        stroke_prefix: bool         `usage:"Hybrid: learn the growing drawing (segments 1..k, a blank before each) instead of each new segment."`,
+        strokes_show: bool          `usage:"Print the traced drawing order of a few digits per class, then exit (needs -strokes)."`,
         few_shot: int               `usage:"Hybrid: train on only this many digits per class of the training folds (0 = all)."`,
 
         verbose: bool               `usage:"Print per-fold results."`,
@@ -174,6 +178,7 @@ package semeion_eval
         pixels: Pixels,
         raw: Pixels,            // deskewed (if asked) but not blurred, for contours
         features: []lu.Value,   // hybrid mode input, see features.odin
+        stroke_frames: [][]lu.Value, // -strokes: cumulative drawing frames, see strokes.odin
     }
 
     BLANK_PIXELS: Pixels
@@ -564,6 +569,16 @@ package semeion_eval
             return
         }
 
+        if opts.strokes < 0 || opts.strokes > STROKES__MAX || (opts.strokes > 0 && opts.mode != .Hybrid) {
+            fmt.eprintfln("-strokes must be 0..%v and needs -mode:Hybrid", STROKES__MAX)
+            os.exit(1)
+        }
+
+        if opts.strokes_show {
+            strokes__show(digits[:], max(opts.strokes, 4), opts.proto_threshold)
+            return
+        }
+
         if opts.few_shot > 0 && opts.mode != .Hybrid {
             fmt.eprintln("-few-shot needs -mode:Hybrid")
             os.exit(1)
@@ -590,6 +605,22 @@ package semeion_eval
         defer delete(FEATURE_BLANK)
         for &d in digits do d.features = features__build(&d.pixels, feature_options)
         defer for d in digits do delete(d.features)
+
+        if opts.strokes > 0 {
+            if FEATURE_DEPTH != 1 {
+                fmt.eprintln("-strokes works on the intensity channel only")
+                os.exit(1)
+            }
+            for &d in digits {
+                m := strokes__trace(&d.raw, opts.strokes, opts.proto_threshold)
+                d.stroke_frames = strokes__frames(&d.raw, &m, opts.strokes, opts.blur)
+            }
+            free_all(context.temp_allocator)
+        }
+        defer for d in digits {
+            for f in d.stroke_frames do delete(f)
+            delete(d.stroke_frames)
+        }
         for &p in PROTOTYPES {
             pixels := opts.blur > 0 ? pixels__blur(&p.pixels, opts.blur) : p.pixels
             p.features = features__build(&pixels, feature_options)
@@ -679,6 +710,7 @@ package semeion_eval
                 if v >= .Idm_Local_A && v <= .Idm_Global_C && !opts.idm do continue
                 if (v >= .Proto_Only && v <= .Proto_Gate || v >= .Proto_Fixed) && !opts.proto do continue
                 if v == .Ev_Check_Fails && !opts.evidence do continue
+                if v >= .Stroke_Aligned && v <= .Stroke_Fuse && opts.strokes == 0 do continue
                 if v < .Only_Brain_Wrong {
                     fmt.printfln("  %-16s %.2f%%", VARIANT__NAMES[v], f64(total.variants[v]) * 100 / f64(total.tested))
                 } else {
@@ -697,7 +729,7 @@ package semeion_eval
 
     options__summary :: proc(o: ^Options) -> string {
         return fmt.tprintf(
-            "pool=%v/level %v/decay %v few_shot=%v proto=%v/shift %v/threshold %v/train %v deskew=%v contour=%v/only %v/steps %v/damp %v/fuzzy %v/boost %v dirs=%v/%v/steps %v/damp %v/fuzzy %v idm_mu=%v/%v/%v idf=%v purity=%v learn=%v/%v/%v holdout=%v stop_save=%v bp=%v vp_bp=%v n_bp=%v scoring=%v results=%v steps=%v fuzzy=%v null_damping=%v blur=%v shift=%v match_shift=%v link_layers=%v link_skip=%v link_level=%v stop=%v link_frame=%v no_seq_link=%v per_sample=%v retry=%v",
-            o.pool, o.pool_level, o.pool_decay, o.few_shot, o.proto, o.proto_shift, o.proto_threshold, o.proto_train, o.deskew, o.contour, o.contour_only, o.contour_steps, o.contour_damping, o.contour_fuzzy, o.contour_boost, o.dirs, o.dir_only, o.dir_steps, o.dir_damping, o.dir_fuzzy, o.idm_mu_a, o.idm_mu_b, o.idm_mu_c, o.idf, o.purity, o.learn_epochs, o.learn_rate, o.learn_mode, o.holdout, o.stop_save, o.bp, o.vp_bp, o.n_bp, o.scoring, o.results, o.steps, o.fuzzy, o.null_damping, o.blur, o.shift, o.match_shift, o.link_layers, o.link_skip, o.link_level, o.stop, o.link_frame, o.no_seq_link, o.per_sample, o.retry,
+            "strokes=%v/damp %v/prefix %v pool=%v/level %v/decay %v few_shot=%v proto=%v/shift %v/threshold %v/train %v deskew=%v contour=%v/only %v/steps %v/damp %v/fuzzy %v/boost %v dirs=%v/%v/steps %v/damp %v/fuzzy %v idm_mu=%v/%v/%v idf=%v purity=%v learn=%v/%v/%v holdout=%v stop_save=%v bp=%v vp_bp=%v n_bp=%v scoring=%v results=%v steps=%v fuzzy=%v null_damping=%v blur=%v shift=%v match_shift=%v link_layers=%v link_skip=%v link_level=%v stop=%v link_frame=%v no_seq_link=%v per_sample=%v retry=%v",
+            o.strokes, o.stroke_damping, o.stroke_prefix, o.pool, o.pool_level, o.pool_decay, o.few_shot, o.proto, o.proto_shift, o.proto_threshold, o.proto_train, o.deskew, o.contour, o.contour_only, o.contour_steps, o.contour_damping, o.contour_fuzzy, o.contour_boost, o.dirs, o.dir_only, o.dir_steps, o.dir_damping, o.dir_fuzzy, o.idm_mu_a, o.idm_mu_b, o.idm_mu_c, o.idf, o.purity, o.learn_epochs, o.learn_rate, o.learn_mode, o.holdout, o.stop_save, o.bp, o.vp_bp, o.n_bp, o.scoring, o.results, o.steps, o.fuzzy, o.null_damping, o.blur, o.shift, o.match_shift, o.link_layers, o.link_skip, o.link_level, o.stop, o.link_frame, o.no_seq_link, o.per_sample, o.retry,
         )
     }

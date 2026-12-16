@@ -56,6 +56,11 @@ package semeion_eval
         Proto_Fuse_50,
         Proto_Fuse_100,
         Proto_Gate,
+        // drawing order (strokes.odin)
+        Stroke_Aligned,
+        Stroke_Slack,
+        Stroke_Unordered,
+        Stroke_Fuse,
         // error overlap (counts, not accuracy)
         Only_Brain_Wrong,
         Only_Knn_Wrong,
@@ -94,6 +99,10 @@ package semeion_eval
         .Proto_Fuse_50 = "proto fuse a=0.50",
         .Proto_Fuse_100 = "proto fuse a=1.00",
         .Proto_Gate = "proto gate",
+        .Stroke_Aligned = "strokes aligned",
+        .Stroke_Slack = "strokes slack",
+        .Stroke_Unordered = "strokes unordered",
+        .Stroke_Fuse = "strokes + still",
         .Only_Brain_Wrong = "only brain wrong",
         .Only_Knn_Wrong = "only knn wrong",
         .Both_Wrong = "both wrong",
@@ -171,6 +180,10 @@ package semeion_eval
         r.learn_errors_first = h.learn_errors_first
         r.learn_errors_last = h.learn_errors_last
         r.cells = lu.get_net_stats(&h.brain).cells_count
+
+        sb: Stroke_Brain
+        if opts.strokes > 0 do stroke_brain__init(&sb, eval, h.train) or_return
+        defer if opts.strokes > 0 do stroke_brain__terminate(&sb)
 
         start := time.tick_now()
 
@@ -296,6 +309,14 @@ package semeion_eval
             if brain_ok do r.correct += 1
 
             if opts.proto do hybrid__proto_variants(eval, &d, combined[:], brain_class, r)
+
+            if opts.strokes > 0 {
+                scores := stroke_brain__match(&sb, &d) or_return
+                if strokes__vote(eval, scores[:], .Aligned) == name do r.variants[.Stroke_Aligned] += 1
+                if strokes__vote(eval, scores[:], .Slack) == name do r.variants[.Stroke_Slack] += 1
+                if strokes__vote(eval, scores[:], .Unordered) == name do r.variants[.Stroke_Unordered] += 1
+                if strokes__fuse(eval, combined[:], scores[:]) == name do r.variants[.Stroke_Fuse] += 1
+            }
 
             free_all(context.temp_allocator)
         }

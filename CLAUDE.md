@@ -165,3 +165,14 @@ linking at level 2+ or several levels, 4+ value steps, k-voting beyond 5.
   but ~2 s/digit. Pooling from level 0 or radius 2 collapses (background twins). 10-shot: +1.6 half A CV
   (5 seeds), +1.5 holdout (88.5 -> 90.0, 5/5 seeds; kNN 88.9). 30-shot: +0.65 half A but -0.7 holdout:
   no gain. Pooling helps only with scarce data.
+- Drawing order (samples/semeion_eval/strokes.odin, `-strokes:K`, `-stroke-prefix`, `-stroke-damping`,
+  `-strokes-show`): Zhang-Suen skeleton of `Digit.raw`, walked from the top-left end point (straightest
+  neighbour first), cut into K equal path segments, ink assigned by BFS to the nearest skeleton pixel;
+  `Digit.stroke_frames` are cumulative blurred frames. A separate `Stroke_Brain` (labels sample * K + k at
+  level 1) saves/matches with save_step/match_step: deltas (blank, f1, f2, ...: each step = new segment)
+  or `-stroke-prefix` (blank before every frame: each step = drawing so far). Variants aligned / slack
+  (k +-1) / unordered / fused with the still brain. K = 1 reproduces the still brain (94.75 vs 95.75,
+  per-sample best offset instead of top (sample, offset)). Results half A: deltas K4 79.3 aligned (slack
+  61, unordered 56; damping makes it worse), prefix K2 90.75 / K4 86.9; fusion 94.0..95.25 < 95.75.
+  10-shot (3 seeds): 75–80 alone vs 86–90 still, fusion -1.5..+1.0. Negative: the reconstructed order is
+  not consistent across writers, and per-step scores are weaker than one whole-image score.
